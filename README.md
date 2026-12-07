@@ -1,6 +1,6 @@
 # cpprustser
 
-A C++20 + Rust library that loads a C++ header at runtime, uses Clang as the language frontend, projects serializable declarations into a Rust schema, and exposes generic JSON serde-style serialization/deserialization to a C++ application through FFI.
+A Rust library that loads a C++ header at runtime, uses Clang as the language frontend, projects serializable declarations into a Rust schema, and exposes JSON conversion through a C ABI. The repository also includes a C++20 reflection layer that can serialize live C++ objects without handwritten adapters.
 
 The example application converts a live C++ `Company` object to a JSON string and rebuilds a new live object from that same string. No per-type serialization code is written by hand: Clang parses the header, C++20 aggregate reflection walks the object generically, and Rust maps positional data to named JSON with serde.
 
@@ -49,7 +49,7 @@ The positional payload is the wire format between the two languages; the named J
 
 ## Build
 
-Requirements:
+Requirements for the included C++ demo:
 
 - A C++20 compiler
 - Clang available as `clang` for runtime header parsing
@@ -62,6 +62,81 @@ cmake --build out/build/'GCC 13.3.0 x86_64-linux-gnu'
 ```
 
 CMake builds the Rust `cdylib` through Cargo before compiling and linking the C++ executable.
+
+## Use from native C
+
+The Rust `cdylib` exports a C ABI, so a C application can call it without compiling any C++ code. The C ABI works on JSON strings: `cpp_rs_serialize` takes a positional JSON payload and returns named JSON, while `cpp_rs_deserialize` converts named JSON back to positional JSON. Unlike the C++ wrapper, the C ABI does not inspect C structs or construct typed objects; your C code is responsible for mapping its values to and from this positional representation.
+
+The C++ header being described is still parsed at runtime by Clang, so install `clang` and pass the path to that header. The C application itself only needs a C compiler.
+
+Here is a complete C example for the `Person` type in [example.h](example.h):
+
+```c
+#include <stdbool.h>
+#include <stdio.h>
+
+/* The library treats the schema as opaque. Returned strings are library-owned. */
+extern void *cpp_rs_init(const char *path);
+extern char *cpp_rs_last_error(void);
+extern char *cpp_rs_serialize(void *schema, const char *type_name,
+                              const char *positional_json, bool indent);
+extern char *cpp_rs_deserialize(void *schema, const char *type_name,
+                                const char *named_json, bool indent);
+extern void cpp_rs_free_schema(void *schema);
+extern void cpp_rs_free_string(char *value);
+
+static int report_error(void)
+{
+    char *message = cpp_rs_last_error();
+    fprintf(stderr, "%s\n", message ? message : "Unknown cpprustser error");
+    cpp_rs_free_string(message);
+    return 1;
+}
+
+int main(void)
+{
+    void *schema = cpp_rs_init("example.h");
+    if (!schema) {
+        return report_error();
+    }
+
+    /* Person fields are in declaration order: id, name, active, role. */
+    char *named = cpp_rs_serialize(schema, "Person",
+                                   "[42,\"Alice\",true,1]", true);
+    if (!named) {
+        cpp_rs_free_schema(schema);
+        return report_error();
+    }
+    puts(named); /* role is rendered as the enum name "User". */
+
+    char *positional = cpp_rs_deserialize(
+        schema, "Person",
+        "{\"id\":42,\"name\":\"Alice\",\"active\":true,\"role\":\"User\"}",
+        false);
+    if (!positional) {
+        cpp_rs_free_string(named);
+        cpp_rs_free_schema(schema);
+        return report_error();
+    }
+    puts(positional); /* [42,"Alice",true,1] */
+
+    cpp_rs_free_string(positional);
+    cpp_rs_free_string(named);
+    cpp_rs_free_schema(schema);
+    return 0;
+}
+```
+
+Build the Rust shared library, then compile and link the application with a C compiler. For example, on Linux:
+
+```sh
+cargo build --release
+cc native_c.c -o native_c -L target/release -lcpprustser_lib \\
+  -Wl,-rpath,'$ORIGIN/target/release'
+./native_c
+```
+
+The example expects `example.h` in the process's current working directory; pass an absolute header path if that is not guaranteed. On Windows, link the C object against the import library produced alongside `cpprustser_lib.dll`, and make the DLL available on `PATH` when running the application.
 
 ## Run
 
