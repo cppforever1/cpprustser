@@ -69,7 +69,7 @@ build_release_x64.bat [clean|build|rebuild]
 build_all.bat [clean|build|rebuild]
 ```
 
-The default action is `build`. `build_all.bat` applies the action to all four configurations and stops on the first failure. Each configuration has its own directory under `out\build`; cleaning removes its C++ and Rust build outputs. CMake builds the matching Rust `cdylib` through Cargo, links its import library, and copies the DLL beside the executable.
+The default action is `build`. `build_all.bat` applies the action to all four configurations and stops on the first failure. Before building or rebuilding each configuration, it verifies that the matching Rust target is installed, so a missing target is reported before existing outputs are cleaned. Each configuration has its own directory under `out\build`; cleaning removes its C++ and Rust build outputs. CMake builds the matching Rust `cdylib` through Cargo, links its import library, and copies the DLL beside the executable. The batch scripts also publish DLLs under `target` as `cpprustser_lib_<Config>_<arch>.dll` (for example, `cpprustser_lib_Debug_x86.dll`); `clean` removes the matching published DLL.
 
 ## Use from native C
 
@@ -145,6 +145,116 @@ native_c.exe
 ```
 
 The Rust target and developer prompt must use the same architecture. The example expects `example.h` in the process's current working directory; pass an absolute header path if that is not guaranteed.
+
+### Call the DLL from LabWindows/CVI 2017 (C99)
+
+The batch scripts publish one DLL per configuration and architecture under `target`. Choose a DLL that matches the architecture of the CVI application:
+
+| CVI target | Build script | DLL |
+| --- | --- | --- |
+| 32-bit Debug | `build_debug_x86.bat build` | `target\cpprustser_lib_Debug_x86.dll` |
+| 32-bit Release | `build_release_x86.bat build` | `target\cpprustser_lib_Release_x86.dll` |
+| 64-bit Debug | `build_debug_x64.bat build` | `target\cpprustser_lib_Debug_x64.dll` |
+| 64-bit Release | `build_release_x64.bat build` | `target\cpprustser_lib_Release_x64.dll` |
+
+For example, from a command prompt at the repository root, build a 32-bit Debug DLL with:
+
+```bat
+build_debug_x86.bat build
+```
+
+In CVI 2017, create or open a project with a C source file, compile it as C99, set its target architecture to match the selected DLL, and add the following function. The code uses Windows `LoadLibrary`/`GetProcAddress`, so the CVI project does not need the Rust `.dll.lib` import library. This example selects the Debug x86 DLL; change the filename for the other configurations in the table.
+
+```c
+#include <stdbool.h>
+#include <windows.h>
+#include <userint.h>
+
+typedef void *(*cpprust_init_fn)(const char *);
+typedef char *(*cpprust_last_error_fn)(void);
+typedef char *(*cpprust_serialize_fn)(void *, const char *, const char *, bool);
+typedef char *(*cpprust_deserialize_fn)(void *, const char *, const char *, bool);
+typedef void (*cpprust_free_schema_fn)(void *);
+typedef void (*cpprust_free_string_fn)(char *);
+
+static void show_cpprust_error(cpprust_last_error_fn last_error,
+                               cpprust_free_string_fn free_string)
+{
+    char *message = last_error();
+    MessagePopup("cpprustser error",
+                 message != NULL ? message : "Unknown cpprustser error");
+    free_string(message);
+}
+
+int cpprustser_cvi_demo(void)
+{
+    HMODULE library = LoadLibraryA("cpprustser_lib_Debug_x86.dll");
+    cpprust_init_fn init;
+    cpprust_last_error_fn last_error;
+    cpprust_serialize_fn serialize;
+    cpprust_deserialize_fn deserialize;
+    cpprust_free_schema_fn free_schema;
+    cpprust_free_string_fn free_string;
+    void *schema = NULL;
+    char *named = NULL;
+    char *positional = NULL;
+    int result = -1;
+
+    if (library == NULL) {
+        MessagePopup("cpprustser error",
+                     "Could not load cpprustser_lib_Debug_x86.dll");
+        return result;
+    }
+
+    init = (cpprust_init_fn)GetProcAddress(library, "cpp_rs_init");
+    last_error = (cpprust_last_error_fn)GetProcAddress(library, "cpp_rs_last_error");
+    serialize = (cpprust_serialize_fn)GetProcAddress(library, "cpp_rs_serialize");
+    deserialize = (cpprust_deserialize_fn)GetProcAddress(library, "cpp_rs_deserialize");
+    free_schema = (cpprust_free_schema_fn)GetProcAddress(library, "cpp_rs_free_schema");
+    free_string = (cpprust_free_string_fn)GetProcAddress(library, "cpp_rs_free_string");
+    if (init == NULL || last_error == NULL || serialize == NULL ||
+        deserialize == NULL || free_schema == NULL || free_string == NULL) {
+        MessagePopup("cpprustser error", "A required DLL export was not found");
+        goto cleanup;
+    }
+
+    /* Set CVI's default directory to the repository root, or use an absolute path. */
+    schema = init("example.h");
+    if (schema == NULL) {
+        show_cpprust_error(last_error, free_string);
+        goto cleanup;
+    }
+
+    /* Person fields are ordered: id, name, active, role. Role::User is 1. */
+    named = serialize(schema, "Person", "[42,\"Alice\",true,1]", true);
+    if (named == NULL) {
+        show_cpprust_error(last_error, free_string);
+        goto cleanup;
+    }
+    MessagePopup("Named JSON", named);
+
+    positional = deserialize(schema, "Person", named, false);
+    if (positional == NULL) {
+        show_cpprust_error(last_error, free_string);
+        goto cleanup;
+    }
+    MessagePopup("Positional JSON", positional);
+    result = 0;
+
+cleanup:
+    if (free_string != NULL) {
+        free_string(positional);
+        free_string(named);
+    }
+    if (free_schema != NULL) {
+        free_schema(schema);
+    }
+    FreeLibrary(library);
+    return result;
+}
+```
+
+Add the `.c` file to the CVI project and call `cpprustser_cvi_demo()` from a button callback or other application code. Copy the selected DLL from `target` into the directory containing the built CVI executable; Windows will then find it by the filename passed to `LoadLibraryA`. Make sure `clang.exe` is on `PATH`, because the DLL parses `example.h` at runtime. The header uses C++ types and is parsed by Clang; do not include it in the CVI C source. The path passed to `cpp_rs_init` is relative to the process's current working directory, so set CVI's default directory to the repository root or pass an absolute path.
 
 ## Run
 

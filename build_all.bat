@@ -53,13 +53,25 @@ exit /b %errorlevel%
 
 :configuration
 set "config=%~1"
+if /i "%config%"=="debug" set "config=Debug"
+if /i "%config%"=="release" set "config=Release"
 set "arch=%~2"
 set "build_dir=%root%out\build\%config%-%arch%"
+set "output_dll=cpprustser_lib_%config%_%arch%.dll"
 set "platform=Win32"
 if /i "%arch%"=="x64" set "platform=x64"
 echo === %action% %config% %arch% ===
 
 if /i "%action%"=="clean" goto clean
+set "rust_target=i686-pc-windows-msvc"
+if /i "%arch%"=="x64" set "rust_target=x86_64-pc-windows-msvc"
+set "rust_target_installed="
+for /f "delims=" %%T in ('rustup target list --installed') do if /i "%%T"=="%rust_target%" set "rust_target_installed=1"
+if not defined rust_target_installed (
+    echo Required Rust target %rust_target% is not installed.
+    echo Install it with: rustup target add %rust_target%
+    exit /b 1
+)
 if /i "%action%"=="rebuild" (
     call :clean
     if errorlevel 1 exit /b 1
@@ -67,6 +79,10 @@ if /i "%action%"=="rebuild" (
 "%cmake_exe%" -S "%root%." -B "%build_dir%" -G "Visual Studio 17 2022" -A "%platform%"
 if errorlevel 1 exit /b 1
 "%cmake_exe%" --build "%build_dir%" --config "%config%"
+if errorlevel 1 exit /b 1
+"%cmake_exe%" -E make_directory "%root%target"
+if errorlevel 1 exit /b 1
+copy /y "%build_dir%\%config%\cpprustser_lib.dll" "%root%target\%output_dll%" >nul
 exit /b %errorlevel%
 
 :clean
@@ -80,6 +96,10 @@ if exist "%build_dir%\rust" (
 )
 if exist "%build_dir%\%config%\cpprustser_lib.dll" (
     del "%build_dir%\%config%\cpprustser_lib.dll"
+    if errorlevel 1 exit /b 1
+)
+if exist "%root%target\%output_dll%" (
+    del "%root%target\%output_dll%"
     if errorlevel 1 exit /b 1
 )
 exit /b 0
