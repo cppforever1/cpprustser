@@ -309,6 +309,19 @@ constexpr std::string_view schema_type_name() {
         end = signature.find(']', begin);
     }
     return signature.substr(begin, end - begin);
+#elif defined(_MSC_VER)
+    constexpr std::string_view signature = __FUNCSIG__;
+    constexpr std::string_view marker = "schema_type_name<";
+    const std::size_t begin = signature.find(marker) + marker.size();
+    const std::size_t end = signature.find(">(void)", begin);
+    std::string_view name = signature.substr(begin, end - begin);
+    for (const std::string_view prefix : {"struct ", "class ", "enum "}) {
+        if (name.starts_with(prefix)) {
+            name.remove_prefix(prefix.size());
+            break;
+        }
+    }
+    return name;
 #else
     static_assert(!sizeof(T), "schema_type_name requires a compiler-specific implementation");
 #endif

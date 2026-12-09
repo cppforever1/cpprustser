@@ -49,19 +49,27 @@ The positional payload is the wire format between the two languages; the named J
 
 ## Build
 
-Requirements for the included C++ demo:
+Requirements for the included Windows C++ demo:
 
-- A C++20 compiler
-- Clang available as `clang` for runtime header parsing
-- Rust and Cargo
-- CMake 3.10 or newer
+- Visual Studio 2022 with the Desktop development with C++ workload
+- CMake 3.20 or newer and Cargo on `PATH`
+- Rust MSVC targets `i686-pc-windows-msvc` and `x86_64-pc-windows-msvc`
+- Clang available as `clang` on `PATH` for runtime header parsing
 
-```bash
-cmake -S . -B out/build/'GCC 13.3.0 x86_64-linux-gnu'
-cmake --build out/build/'GCC 13.3.0 x86_64-linux-gnu'
+Install the Rust targets with `rustup target add i686-pc-windows-msvc x86_64-pc-windows-msvc`.
+Install CMake with `winget install --id Kitware.CMake --exact --source winget` if needed.
+The scripts also look for CMake in standard installation locations and Visual Studio 2022 if it is not on `PATH`.
+From a command prompt, use one of the following scripts:
+
+```bat
+build_debug_x86.bat [clean|build|rebuild]
+build_release_x86.bat [clean|build|rebuild]
+build_debug_x64.bat [clean|build|rebuild]
+build_release_x64.bat [clean|build|rebuild]
+build_all.bat [clean|build|rebuild]
 ```
 
-CMake builds the Rust `cdylib` through Cargo before compiling and linking the C++ executable.
+The default action is `build`. `build_all.bat` applies the action to all four configurations and stops on the first failure. Each configuration has its own directory under `out\build`; cleaning removes its C++ and Rust build outputs. CMake builds the matching Rust `cdylib` through Cargo, links its import library, and copies the DLL beside the executable.
 
 ## Use from native C
 
@@ -127,21 +135,21 @@ int main(void)
 }
 ```
 
-Build the Rust shared library, then compile and link the application with a C compiler. For example, on Linux:
+From a Visual Studio developer command prompt, build the Rust shared library and link the C application against its import library:
 
-```sh
+```bat
 cargo build --release
-cc native_c.c -o native_c -L target/release -lcpprustser_lib \\
-  -Wl,-rpath,'$ORIGIN/target/release'
-./native_c
+cl native_c.c target\release\cpprustser_lib.dll.lib
+set "PATH=%CD%\target\release;%PATH%"
+native_c.exe
 ```
 
-The example expects `example.h` in the process's current working directory; pass an absolute header path if that is not guaranteed. On Windows, link the C object against the import library produced alongside `cpprustser_lib.dll`, and make the DLL available on `PATH` when running the application.
+The Rust target and developer prompt must use the same architecture. The example expects `example.h` in the process's current working directory; pass an absolute header path if that is not guaranteed.
 
 ## Run
 
-```bash
-./out/build/'GCC 13.3.0 x86_64-linux-gnu'/cpprustser
+```bat
+out\build\Debug-x64\Debug\cpprustser.exe
 ```
 
 The demo prints the extracted schema, serializes a live `Company`, edits the JSON text, rebuilds a new `Company` from it, and deserializes a standalone `Person` through the same generic code path:
@@ -165,7 +173,7 @@ The demo prints the extracted schema, serializes a live `Company`, edits the JSO
 
 ## Debug
 
-[.vscode/launch.json](.vscode/launch.json) provides a `cppdbg`/gdb configuration whose `preLaunchTask` runs the `cmake: build` task from [.vscode/tasks.json](.vscode/tasks.json). Press F5 to build the Rust cdylib, link the executable with debug symbols, and start stepping. Breakpoints in [src/ffi.rs](src/ffi.rs) also resolve, because the cdylib is a debug build.
+Use a Debug script to build the executable and Rust DLL with debug symbols, then open the executable in a Windows debugger.
 
 Compiling `main.cpp` on its own does not link, because the `cpp_rs_*` symbols live in the Rust library. Always build through CMake.
 
@@ -175,7 +183,9 @@ Compiling `main.cpp` on its own does not link, because the `cpp_rs_*` symbols li
 cargo test
 ```
 
-Unit tests cover schema extraction from Clang AST JSON and the positional/named wire conversions. Integration tests in [tests/clang_ast_parser.rs](tests/clang_ast_parser.rs) run the real Clang frontend over [example.h](example.h) and [tests/fixtures/cpp20_features.hpp](tests/fixtures/cpp20_features.hpp).
+After building a configuration, run its C++ tests with, for example, `ctest --test-dir out\build\Debug-x64 -C Debug`.
+
+Rust unit tests cover schema extraction from Clang AST JSON and the positional/named wire conversions. Integration tests in [tests/clang_ast_parser.rs](tests/clang_ast_parser.rs) run the real Clang frontend over [example.h](example.h) and [tests/fixtures/cpp20_features.hpp](tests/fixtures/cpp20_features.hpp).
 
 ## Clang configuration
 
